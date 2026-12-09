@@ -8,6 +8,11 @@ macOS 原生的試算表 App，目標是提供接近 Microsoft Excel 的操作�
 
 > 上圖為 v1.2.0 介面的實際視窗，使用生成的示範銷售資料，展示 Ribbon 功能區、深色介面與白底工作表。
 
+## v1.3.5 更新
+
+- 修正開啟缺少 `xl/styles.xml` 的極簡 XLSX（部分程式輸出的檔案）時顯示「Excel 檔案格式異常」而無法開啟的問題。
+- 詳見 [v1.3.5 發行說明](docs/releases/v1.3.5.md)。
+
 ## v1.3.4 更新
 
 - 將 Wails Go module、前端 runtime 與 CLI 統一升級至 `v3.0.0` 正式版。
