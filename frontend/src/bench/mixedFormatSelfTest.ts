@@ -1,5 +1,6 @@
 import { benchApi, documentApi, sheetApi, type FormatPatch } from '../bridge/sheet';
 import type { SheetDriver } from './selfTest';
+import { fillColorButton, pickNoFill } from './formatDialogControls';
 
 export async function mixedFormatSelfTest(sheet: SheetDriver, sheetIndex: number): Promise<string> {
   const lines = ['\n## 多選混合格式與一次復原', '', '| | 項目 |', '| --- | --- |'];
@@ -20,7 +21,7 @@ export async function mixedFormatSelfTest(sheet: SheetDriver, sheetIndex: number
   const set = async (row: number, col: number, patch: FormatPatch) => { const error = await sheetApi.format(sheetIndex, [{ r0: row, c0: col, r1: row, c1: col }], patch); if (error) throw new Error(error); };
   const pickFill = async (color: string) => {
     await tab('填滿');
-    Array.from(modal().querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('填滿色彩'))!.click(); await step();
+    fillColorButton(modal()).click(); await step();
     const swatch = modal().querySelector<HTMLButtonElement>(`[aria-label="#${color}"]`);
     if (!swatch) throw new Error(`Missing palette swatch #${color}`);
     swatch.click(); await step();
@@ -63,7 +64,7 @@ export async function mixedFormatSelfTest(sheet: SheetDriver, sheetIndex: number
   expect('共同值修改後改回原值不產生紀錄', await version() === sameVersion);
 
   await set(119, 1, { fill: '' }); await step();
-  await open(); await tab('填滿'); button('無填滿').click(); await step(); button('確定').click(); await step();
+  await open(); await tab('填滿'); await pickNoFill(modal, step); await step(); button('確定').click(); await step();
   expect('作用中儲存格已無填滿仍可清除其他格填色', (await raw(119, 1))?.fill === '' && (await raw(119, 2))?.fill === '');
   const beforeCombinedA = await raw(119, 1), beforeCombinedB = await raw(119, 2), beforeHeight = await height(119);
   await open(); await tab('字型');

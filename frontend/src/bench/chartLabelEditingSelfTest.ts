@@ -1,6 +1,7 @@
 import {chartSeriesEditingSelfTest} from './chartSeriesEditingSelfTest';
 import {chartAxisEditingSelfTest} from './chartAxisEditingSelfTest';
 import {benchApi,documentApi,sheetApi} from '../bridge/sheet';
+import {WORKSHEET_DISPLAY_SCALE} from '../grid/zoom';
 import type Sheet from '../components/Sheet.svelte';
 
 export async function chartLabelEditingSelfTest(driver:ReturnType<typeof Sheet>):Promise<{markdown:string;failed:number}> {
@@ -37,18 +38,22 @@ export async function chartLabelEditingSelfTest(driver:ReturnType<typeof Sheet>)
   const pointer=(target:HTMLElement,type:string,x:number,y:number)=>target.dispatchEvent(new PointerEvent(type,{button:0,buttons:type==='pointerup'?0:1,pointerId:81,bubbles:true,cancelable:true,clientX:x,clientY:y}));
   async function dragLabel(dx:number,dy:number,finish:'pointerup'|'pointercancel'|'escape'|'blur'='pointerup') {
     const element=hit();const box=element.getBoundingClientRect();const x=box.left+box.width/2,y=box.top+box.height/2;
+    // 以畫面上 canvas 的實際大小換算螢幕像素與圖表邏輯單位（含縮放與 WORKSHEET_DISPLAY_SCALE）
+    const canvas=element.closest('.object')!.querySelector('canvas')!.getBoundingClientRect();
+    const o=await object();const units={x:dx*o.w/canvas.width,y:dy*o.h/canvas.height};
     pointer(element,'pointerdown',x,y);pointer(element,'pointermove',x+dx,y+dy);await step();
     if(finish==='escape')window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
     else if(finish==='blur')window.dispatchEvent(new Event('blur'));
     else pointer(element,finish,x+dx,y+dy);
     await step();
+    return units;
   }
   const beforeDrag=await object();const beforeLayout=(await labels())!.points!['1']!.layout!;
   const beforeUndo=(await documentApi.state()).undoLabel;
   await dragLabel(0,0);check('單擊標籤不新增修改',(await documentApi.state()).undoLabel===beforeUndo&&(await labels())?.points?.['1']?.layout?.x===beforeLayout.x);
-  await dragLabel(40,24);
+  const delta=await dragLabel(40,24);
   const moved=(await labels())!.points!['1']!.layout!;
-  check('拖曳只移動個別標籤且保留文字',Math.abs(moved.x-beforeLayout.x-40/beforeDrag.w)<1e-6&&Math.abs(moved.y-beforeLayout.y-24/beforeDrag.h)<1e-6&&geometry(await object())===geometry(beforeDrag)&&(await labels())?.points?.['1']?.customText==='自訂收入\n150 元');
+  check('拖曳只移動個別標籤且保留文字',Math.abs(moved.x-beforeLayout.x-delta.x/beforeDrag.w)<1e-6&&Math.abs(moved.y-beforeLayout.y-delta.y/beforeDrag.h)<1e-6&&geometry(await object())===geometry(beforeDrag)&&(await labels())?.points?.['1']?.customText==='自訂收入\n150 元');
   await driver.runMenu('undo');await step();check('一次復原還原整次拖曳',(await labels())?.points?.['1']?.layout?.x===beforeLayout.x);
   await driver.runMenu('redo');await step();check('重做恢復拖曳位置',(await labels())?.points?.['1']?.layout?.x===moved.x);
   await dragLabel(35,20,'escape');check('Escape 取消拖曳',(await labels())?.points?.['1']?.layout?.x===moved.x);
@@ -57,8 +62,8 @@ export async function chartLabelEditingSelfTest(driver:ReturnType<typeof Sheet>)
   const scroller=document.querySelector<HTMLElement>('.scroller')!;scroller.scrollLeft=80;scroller.scrollTop=32;await step();
   const zoom=document.querySelector<HTMLInputElement>('[aria-label="縮放比例"]')!;
   zoom.value='150';zoom.dispatchEvent(new Event('input',{bubbles:true}));await step();
-  await dragLabel(30,15);const zoomed=(await labels())!.points!['1']!.layout!;
-  check('捲動與 150% 縮放下拖曳座標正確',Math.abs(zoomed.x-moved.x-20/beforeDrag.w)<1e-6&&Math.abs(zoomed.y-moved.y-10/beforeDrag.h)<1e-6&&geometry(await object())===geometry(beforeDrag));
+  const zoomedDelta=await dragLabel(30,15);const zoomed=(await labels())!.points!['1']!.layout!;
+  check('捲動與 150% 縮放下拖曳座標正確',Math.abs(zoomedDelta.x-30/(1.5*WORKSHEET_DISPLAY_SCALE))<1e-3&&Math.abs(zoomed.x-moved.x-zoomedDelta.x/beforeDrag.w)<1e-6&&Math.abs(zoomed.y-moved.y-zoomedDelta.y/beforeDrag.h)<1e-6&&geometry(await object())===geometry(beforeDrag));
   zoom.value='100';zoom.dispatchEvent(new Event('input',{bubbles:true}));await step();
   driver.getGrid()?.scrollToOrigin();await step();
   for(const ext of ['xlsx','wwx']) {

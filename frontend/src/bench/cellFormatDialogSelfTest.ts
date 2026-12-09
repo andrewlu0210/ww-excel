@@ -1,5 +1,6 @@
 import { benchApi, documentApi, sheetApi } from '../bridge/sheet';
 import type { SheetDriver } from './selfTest';
+import { fillColorButton } from './formatDialogControls';
 
 // Exercise the real App modal and backend through the desktop WebView.
 export async function cellFormatDialogSelfTest(sheet: SheetDriver, sheetIndex: number): Promise<string> {
@@ -41,7 +42,7 @@ export async function cellFormatDialogSelfTest(sheet: SheetDriver, sheetIndex: n
   const align = modal().querySelector<HTMLSelectElement>('select')!;
   align.value = 'center'; align.dispatchEvent(new Event('change', { bubbles: true }));
   await tab('填滿');
-  const fillButton = Array.from(modal().querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('填滿色彩'))!;
+  const fillButton = fillColorButton(modal());
   fillButton.click(); await step();
   const yellow = modal().querySelector<HTMLButtonElement>('[aria-label="#FFFF00"]')!;
   yellow.focus(); yellow.click(); await step();

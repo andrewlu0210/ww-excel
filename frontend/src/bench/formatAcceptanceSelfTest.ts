@@ -1,5 +1,6 @@
 import { benchApi, documentApi, sheetApi } from '../bridge/sheet';
 import type { SheetDriver } from './selfTest';
+import { fillColorButton } from './formatDialogControls';
 
 // Cover logical merged cells and sparse axis formats through the real modal.
 export async function formatAcceptanceSelfTest(sheet: SheetDriver, sheetIndex: number): Promise<string> {
@@ -16,7 +17,7 @@ export async function formatAcceptanceSelfTest(sheet: SheetDriver, sheetIndex: n
   const fill = async (color: string) => {
     sheet.focus(); sheet.pressKey('1', { metaKey: true }); await step();
     button('填滿').click(); await step();
-    Array.from(modal().querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('填滿色彩'))!.click(); await step();
+    fillColorButton(modal()).click(); await step();
     modal().querySelector<HTMLButtonElement>(`[aria-label="#${color}"]`)!.click(); await step();
     button('確定').click(); await step();
   };

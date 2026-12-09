@@ -1,5 +1,6 @@
 import { benchApi, documentApi, sheetApi } from '../bridge/sheet';
 import type { SheetDriver } from './selfTest';
+import { fillColorButton, pickNoFill } from './formatDialogControls';
 
 export async function fillDialogSelfTest(sheet: SheetDriver, sheetIndex: number): Promise<string> {
   const lines = ['\n## 單色填滿編輯', '', '| | 項目 |', '| --- | --- |'];
@@ -20,7 +21,7 @@ export async function fillDialogSelfTest(sheet: SheetDriver, sheetIndex: number)
     return data.styles?.find(st => st.id === (cell?.st ?? 0))?.fill ?? '';
   };
   const pick = async (color: string) => {
-    Array.from(modal().querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('填滿色彩'))!.click(); await step();
+    fillColorButton(modal()).click(); await step();
     modal().querySelector<HTMLButtonElement>(`[aria-label="#${color}"]`)!.click(); await step();
   };
   await sheet.goToName('B65');
@@ -39,11 +40,11 @@ export async function fillDialogSelfTest(sheet: SheetDriver, sheetIndex: number)
   expect('填滿一次復原', (await raw())?.fill === '00FF00');
   await sheet.runMenu('redo'); await step();
   expect('填滿一次重做', (await raw())?.fill === 'FFFFFF');
-  await open(); button('無填滿').click(); await step();
+  await open(); await pickNoFill(modal, step); await step();
   expect('無填滿預覽透明且有明確標示', getComputedStyle(preview()).backgroundColor === 'rgba(0, 0, 0, 0)' && modal().querySelector('.fill-preview')?.textContent?.trim() === '無填滿');
   (document.activeElement ?? modal()).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await step();
   expect('Esc 不套用無填滿草稿', !modal() && (await raw())?.fill === 'FFFFFF');
-  await open(); button('無填滿').click(); await step(); button('確定').click(); await step();
+  await open(); await pickNoFill(modal, step); await step(); button('確定').click(); await step();
   expect('移除填滿保留字型與數值格式', (await raw())?.fill === '' && (await raw())?.font.bold === true && (await raw())?.numFmt === '0.0');
   await sheetApi.format(sheetIndex, [{ r0: 64, c0: 2, r1: 64, c1: 2 }], { fill: 'FFFFFF' });
 
@@ -60,7 +61,7 @@ export async function fillDialogSelfTest(sheet: SheetDriver, sheetIndex: number)
   expect('可套用與顯示色相同的白色直接填滿', (await raw(70, 7))?.fill === 'FFFFFF');
   await sheetApi.clearCondFormats(sheetIndex, [{ r0: 70, c0: 7, r1: 70, c1: 7 }]); await step();
   expect('直接白色優先於表格交錯列色', await displayed(70, 7) === 'FFFFFF');
-  await open(); button('無填滿').click(); await step(); button('確定').click(); await step();
+  await open(); await pickNoFill(modal, step); await step(); button('確定').click(); await step();
   expect('清除直接填色後恢復表格列色', (await raw(70, 7))?.fill === '' && await displayed(70, 7) === 'D9E1F2');
   await sheetApi.setCell(sheetIndex, 64, 1, '無填滿');
   await sheetApi.setCell(sheetIndex, 64, 2, '白色');

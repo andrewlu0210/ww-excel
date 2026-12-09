@@ -1,5 +1,6 @@
 import { benchApi, documentApi, sheetApi } from '../bridge/sheet';
 import type { SheetDriver } from './selfTest';
+import { pickNoFill } from './formatDialogControls';
 
 export async function advancedFormatSelfTest(sheet: SheetDriver, index: number): Promise<string> {
  const lines=['\n## 斜線框線、圖樣與漸層填滿','','| | 項目 |','| --- | --- |'];let passed=0,total=0;
@@ -41,7 +42,7 @@ export async function advancedFormatSelfTest(sheet: SheetDriver, index: number):
    const path=await benchApi.saveCopy(`selftest-advanced.${ext}`);await documentApi.openPath(path);await step();
    expect(`${ext} 重開保留斜線、圖樣與兩類漸層`,(await raw())?.fillSpec?.pattern==='darkGrid' && !!(await raw())?.diagonalDown && (await raw(154,2))?.fillSpec?.degree===37 && (await raw(155,1))?.fillSpec?.kind==='path');
   }
-  await select(154,1);await open();await tab('填滿');button('無填滿').click();await accept();expect('無填滿清除圖樣仍保留斜線',!(await raw())?.fillSpec?.kind && !!(await raw())?.diagonalDown);
+  await select(154,1);await open();await tab('填滿');await pickNoFill(modal, step);await accept();expect('無填滿清除圖樣仍保留斜線',!(await raw())?.fillSpec?.kind && !!(await raw())?.diagonalDown);
   await sheet.runMenu('undo');await step();await open();await tab('框線');button('無框線').click();await accept();expect('無框線清除斜線仍保留圖樣',!(await raw())?.diagonalDown && (await raw())?.fillSpec?.kind==='pattern');
  } catch(error) {expect('驗收流程完成',false);lines.push(`| ❌ | ${String(error).replaceAll('|','/').replaceAll('\n',' ')} |`);}
  lines.splice(2,0,`- 結果：${passed} / ${total} 通過`,'');return lines.join('\n')+'\n';

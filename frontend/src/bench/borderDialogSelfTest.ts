@@ -1,5 +1,6 @@
 import { sheetApi } from '../bridge/sheet';
 import type { SheetDriver } from './selfTest';
+import { borderColorButton } from './formatDialogControls';
 import type { StyleDTO } from '../bridge/sheet';
 
 export async function borderDialogSelfTest(sheet: SheetDriver, sheetIndex: number): Promise<string> {
@@ -16,7 +17,7 @@ export async function borderDialogSelfTest(sheet: SheetDriver, sheetIndex: numbe
     return data.styles?.find(st => st.id === (cell?.st ?? 0));
   };
   const pickColor = async (color: string) => {
-    Array.from(modal().querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('線條顏色'))!.click();
+    borderColorButton(modal()).click();
     await step();
     modal().querySelector<HTMLButtonElement>(`[aria-label="#${color}"]`)!.click(); await step();
   };
@@ -80,7 +81,7 @@ export async function borderDialogSelfTest(sheet: SheetDriver, sheetIndex: numbe
   expect('合併儲存格底部與鄰格同步', (await read(60, 2))?.bottom.style === 'medium' && (await read(61, 2))?.top.style === 'medium');
   await select(65, 1, 65, 1);
   await sheetApi.format(sheetIndex,[{r0:65,c0:1,r1:65,c1:1}],{borders:{top:{style:'double',color:'FF0000'},bottom:{style:'dotted',color:'0070C0'}},diagonal:{style:'dashed',color:'0070C0'},diagonalDown:true});await step();
-  const colorButton = () => Array.from(modal().querySelectorAll<HTMLButtonElement>('button')).find(b=>b.textContent?.includes('線條顏色'))!;
+  const colorButton = () => borderColorButton(modal());
   await open();
   expect('既有不同框線色彩顯示混合而非自動',colorButton().textContent?.includes('混合')===true);
   await pickColor('00B050');
