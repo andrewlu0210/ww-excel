@@ -16,6 +16,7 @@ import (
 	"ww-excel/internal/command"
 	"ww-excel/internal/formula"
 	"ww-excel/internal/i18n"
+	"ww-excel/internal/importguard"
 	"ww-excel/internal/io/csvfile"
 	"ww-excel/internal/io/wwx"
 	"ww-excel/internal/io/xlsxfile"
@@ -132,7 +133,7 @@ func LoadContext(ctx context.Context, path string) (*Document, error) {
 		}
 		return d, nil
 	case FormatCSV:
-		return loadCSV(path)
+		return loadCSV(ctx, path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -146,32 +147,45 @@ func LoadContext(ctx context.Context, path string) (*Document, error) {
 	return fromImportedWorkbook(ctx, wb, path)
 }
 
-func loadCSV(path string) (*Document, error) {
+func loadCSV(ctx context.Context, path string) (*Document, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	res, err := csvfile.Read(f, name)
+	res, err := csvfile.ReadContext(ctx, f, name)
 	if err != nil {
 		return nil, err
 	}
 	wb := model.NewWorkbook()
 	wb.Sheets = []*model.Sheet{res.Sheet}
+	// 與 XLSX／WWX 相同，在編譯與計算公式前檢查文字長度與公式資源
+	if err := importguard.Workbook(ctx, wb); err != nil {
+		return nil, err
+	}
 	// Excel opens "=..." fields as formulas; invalid ones stay text.
 	calc := formula.New(wb)
 	res.Sheet.EachInRange(model.Range{R1: model.MaxRows - 1, C1: model.MaxCols - 1}, func(row, col int, c model.Cell) {
-		if c.F == nil {
+		if c.F == nil || err != nil {
 			return
 		}
-		if f, err := calc.Compile(c.F.Text, 0); err == nil {
+		if err = ctx.Err(); err != nil {
+			return
+		}
+		if f, cerr := calc.Compile(c.F.Text, 0); cerr == nil {
 			res.Sheet.Set(row, col, model.Cell{F: f})
 		} else {
 			res.Sheet.Set(row, col, model.StringCell("="+c.F.Text))
 		}
 	})
-	d := FromWorkbook(wb, path)
+	if err != nil {
+		return nil, err
+	}
+	d, err := fromImportedWorkbook(ctx, wb, path)
+	if err != nil {
+		return nil, err
+	}
 	if res.Truncated {
 		d.warning = "檔案超出工作表上限（1,048,576 列 × 16,384 欄），超出的資料未載入。"
 	}

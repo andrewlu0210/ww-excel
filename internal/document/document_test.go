@@ -1,11 +1,14 @@
 package document
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"ww-excel/internal/command"
+	"ww-excel/internal/importguard"
 	"ww-excel/internal/model"
 )
 
@@ -93,13 +96,30 @@ func TestLoadCSVFormulas(t *testing.T) {
 	if got := s.Get(0, 2); got.F != nil || got.Display() != "=SUM(" {
 		t.Fatalf("invalid formula should load as text, got %+v", got)
 	}
-	// Saving as CSV writes values, as Excel does.
+	// Saving as CSV writes values, as Excel does; 以 = 開頭的文字加上 ' 防範 CSV injection.
 	out := filepath.Join(t.TempDir(), "out.csv")
 	if err := d.SaveAs(out); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(out)
-	if want := "\xEF\xBB\xBF2,6,=SUM(\r\n"; string(data) != want {
+	if want := "\xEF\xBB\xBF2,6,'=SUM(\r\n"; string(data) != want {
 		t.Fatalf("csv = %q, want %q", data, want)
+	}
+}
+
+func TestLoadCSVHonorsContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big.csv")
+	if err := os.WriteFile(path, []byte("1,2,3\n4,5,6\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l := importguard.DefaultLimits()
+	l.Cells = 5
+	if _, err := LoadContext(importguard.WithLimits(context.Background(), l), path); err == nil {
+		t.Fatal("cell limit not enforced for CSV")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := LoadContext(ctx, path); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
