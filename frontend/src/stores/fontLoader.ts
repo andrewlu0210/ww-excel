@@ -4,6 +4,10 @@
 // and registered with the FontFace API.
 
 const SAMPLE = '中文永 AgW 123';
+// 未信任的活頁簿可能帶有大量字型名稱：限制名稱長度與向 Go 抓取的次數。
+const MAX_FAMILY_LENGTH = 64;
+const MAX_FONT_FETCHES = 64;
+let fetches = 0;
 const results = new Map<string, Promise<boolean>>();
 let measure: CanvasRenderingContext2D | null = null;
 
@@ -42,6 +46,8 @@ export function ensureFont(family: string): Promise<boolean> {
 
 async function load(family: string): Promise<boolean> {
   if (typeof document === 'undefined' || usable(family)) return true;
+  if ([...family].length > MAX_FAMILY_LENGTH || fetches >= MAX_FONT_FETCHES) return false;
+  fetches++;
   try {
     const res = await fetch(`/fonts/${encodeURIComponent(family)}.ttf`);
     if (!res.ok) return false;
