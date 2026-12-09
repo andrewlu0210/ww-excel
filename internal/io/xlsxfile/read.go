@@ -82,6 +82,7 @@ func readXLSX(path string, loadWorkbook func(*excelize.File, string) (*model.Wor
 	if err != nil {
 		return nil, nil, err
 	}
+	ensureStyleSheet(f)
 	wb, err = loadWorkbook(f, path)
 	if err != nil {
 		return nil, nil, err

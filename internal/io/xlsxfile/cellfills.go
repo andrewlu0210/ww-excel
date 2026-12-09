@@ -113,3 +113,46 @@ func newCellStyle(f *excelize.File, st model.Style) (int, error) {
 	f.Styles.CellXfs.Count = len(f.Styles.CellXfs.Xf)
 	return id, nil
 }
+
+// 有些程式產生的極簡 xlsx 沒有 xl/styles.xml（或缺 cellXfs、fills 等區段），
+// excelize 讀到的 Styles 會是空殼，後續讀寫直接存取 CellXfs.Xf 會 nil pointer panic。
+// 缺少的區段一律補上 excelize 新檔的預設樣式表內容。
+func ensureStyleSheet(f *excelize.File) {
+	_, _ = f.GetStyle(0) // 確保 f.Styles 已由 excelize 載入
+	if f.Styles != nil && f.Styles.CellXfs != nil && len(f.Styles.CellXfs.Xf) > 0 &&
+		f.Styles.Fills != nil && len(f.Styles.Fills.Fill) > 0 &&
+		f.Styles.Fonts != nil && len(f.Styles.Fonts.Font) > 0 &&
+		f.Styles.Borders != nil && len(f.Styles.Borders.Border) > 0 {
+		return
+	}
+	blank := excelize.NewFile()
+	defer blank.Close()
+	_, _ = blank.GetStyle(0)
+	def := blank.Styles
+	if def == nil {
+		return
+	}
+	if f.Styles == nil {
+		f.Styles = def
+		return
+	}
+	s := f.Styles
+	if s.Fonts == nil || len(s.Fonts.Font) == 0 {
+		s.Fonts = def.Fonts
+	}
+	if s.Fills == nil || len(s.Fills.Fill) == 0 {
+		s.Fills = def.Fills
+	}
+	if s.Borders == nil || len(s.Borders.Border) == 0 {
+		s.Borders = def.Borders
+	}
+	if s.CellStyleXfs == nil || len(s.CellStyleXfs.Xf) == 0 {
+		s.CellStyleXfs = def.CellStyleXfs
+	}
+	if s.CellXfs == nil || len(s.CellXfs.Xf) == 0 {
+		s.CellXfs = def.CellXfs
+	}
+	if s.CellStyles == nil || len(s.CellStyles.CellStyle) == 0 {
+		s.CellStyles = def.CellStyles
+	}
+}
