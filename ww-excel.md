@@ -7,8 +7,9 @@ macOS 試算表 App，目標是提供接近 MS Excel 的操作體驗。
 
 ## 目前進度
 
+- 2026-12-09 修正開啟沒有 `xl/styles.xml`（也沒有 `[Content_Types].xml`）的極簡 XLSX 時，`readCellFill` 存取空的 `CellXfs` 而 panic；開檔後以 `ensureStyleSheet` 補齊 excelize 預設樣式表，讀檔與存檔都正常。新增 `TestReadAndSaveWorkbookWithoutStyles`（修正前失敗、修正後通過），完整 Go 測試通過；未重跑前端測試與桌面 self-test。已發布 GitHub Release `v1.3.5`（Universal DMG + `.sha256`）；見 `docs/releases/v1.3.5.md`。
+- 目前階段：**v1.3.5：修正開啟缺少 styles.xml 的 XLSX 時 panic**（2026-12-09），已發布 GitHub Release。
 - 2026-11-13 升級 Wails 至 `v3.0.0` 正式版；Go、前端 294 項測試、開發模式、正式建置與打包驗證完成。桌面 self-test 仍有升級前即存在的格式視窗選取器錯誤，原生 UI 待人工驗收；見 `docs/wails-v3-upgrade.md`。
-- 目前階段：**v1.3.5：修正開啟缺少 styles.xml 的 XLSX 時 panic**（2026-12-09）；新增讀寫回歸測試，完整 Go 測試通過，並以 `test_data/2026-10.xlsx` 開啟 App 試用。
 - 2026-11-06 完成 todo 第 16 項：測試 bindings 後端模式檢查、參數／輸出與並行工作限制；一般模式 HUD 隱藏量測按鈕。完整 Go／相關 race、前端 246 項、桌面 300／300 與完整 benchmark 通過；見 `docs/bench-security.md`。
 - 2026-11-06 完成 todo 第 15 項：WWX／XLSX 匯入預算、可取消開檔、過期結果與視窗關閉隔離；完整 Go／相關 race、前端 246 項、桌面 294／294、取消 9／9、樞紐 25／25 通過。限制見 `docs/import-limits.md`，開檔成本見 `docs/perf.md`。
 - 2026-11-06 完成 todo 第 14 項：修正 REPT 溢位、公式 panic 隔離與文件鎖釋放；完整 Go／相關 race、前端 246 項、桌面 294／294 通過，效能短測見 `docs/perf.md`。
