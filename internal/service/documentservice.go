@@ -217,23 +217,20 @@ func (ds *DocumentService) saveTo(ctx context.Context, path string) bool {
 
 		// Native dialogs must run without the document lock. Recheck the
 		// document and edits before writing the state the user approved.
-		s.mu.Lock()
-		if s.doc != doc {
-			s.mu.Unlock()
+		sameDoc, sameVersion, err := s.saveIf(doc, version, path, func() {
+			if len(risks) > 0 {
+				if s.confirmedSaveRisks == nil {
+					s.confirmedSaveRisks = map[string]bool{}
+				}
+				s.confirmedSaveRisks[key] = true
+			}
+		})
+		if !sameDoc {
 			return false
 		}
-		if s.doc.Version() != version {
-			s.mu.Unlock()
+		if !sameVersion {
 			continue
 		}
-		err := doc.SaveAs(path)
-		if err == nil && len(risks) > 0 {
-			if s.confirmedSaveRisks == nil {
-				s.confirmedSaveRisks = map[string]bool{}
-			}
-			s.confirmedSaveRisks[key] = true
-		}
-		s.mu.Unlock()
 		if err != nil {
 			ds.dialogs.ShowError(fmt.Sprintf("無法儲存「%s」", filepath.Base(path)), err.Error())
 			return false
@@ -245,6 +242,23 @@ func (ds *DocumentService) saveTo(ctx context.Context, path string) bool {
 		ds.Opened(path)
 	}
 	return true
+}
+
+// saveIf writes doc if it is still the session's document at version.
+// 以 defer 解鎖：存檔時若 panic，文件不會一直鎖住。
+func (s *Session) saveIf(doc *document.Document, version uint64, path string, saved func()) (sameDoc, sameVersion bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.doc != doc {
+		return false, false, nil
+	}
+	if s.doc.Version() != version {
+		return true, false, nil
+	}
+	if err = doc.SaveAs(path); err == nil {
+		saved()
+	}
+	return true, true, err
 }
 
 func compatibilityMessage(risks []document.SaveRisk) string {
@@ -390,7 +404,12 @@ func Recover(ds *DocumentService, ctx context.Context, store *recovery.Store) {
 				ds.dialogs.ShowError(fmt.Sprintf(i18n.T("無法復原「%s」"), e.Title), err.Error())
 				continue
 			}
-			ds.showDocument(ctx, document.Recovered(wb, fmt.Sprintf(i18n.T("%s（已復原）"), e.Title)))
+			doc, err := document.Recovered(wb, fmt.Sprintf(i18n.T("%s（已復原）"), e.Title))
+			if err != nil {
+				ds.dialogs.ShowError(fmt.Sprintf(i18n.T("無法復原「%s」"), e.Title), err.Error())
+				continue
+			}
+			ds.showDocument(ctx, doc)
 		}
 		store.Remove(e.ID)
 	}

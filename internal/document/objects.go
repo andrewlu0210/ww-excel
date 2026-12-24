@@ -3,6 +3,7 @@ package document
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"ww-excel/internal/command"
@@ -24,6 +25,9 @@ func (d *Document) AddObjectCommand(sheet int, obj model.Object) (command.Comman
 		if err := d.checkChart(obj.Chart); err != nil {
 			return nil, 0, err
 		}
+		if err := d.checkChartSize(sheet, obj.Chart); err != nil {
+			return nil, 0, err
+		}
 	}
 	id := d.wb.Sheets[sheet].Layout.NextObjectID()
 	obj.ID = id
@@ -43,11 +47,18 @@ func (d *Document) UpdateObjectCommand(sheet int, obj model.Object, label string
 		return nil, errors.New("物件不存在")
 	}
 	if obj.Kind == model.ObjectChart {
-		if old := d.wb.Sheets[sheet].Layout.ObjectByID(obj.ID); old != nil && old.Chart != nil && obj.Chart != nil {
+		old := d.wb.Sheets[sheet].Layout.ObjectByID(obj.ID)
+		if old != nil && old.Chart != nil && obj.Chart != nil {
 			obj.Chart.Source = old.Chart.Source
 		}
 		if err := d.checkChart(obj.Chart); err != nil {
 			return nil, err
+		}
+		// 匯入的過大圖表仍可移動或改外觀，只有改動數列時才檢查
+		if old == nil || old.Chart == nil || !reflect.DeepEqual(old.Chart.Series, obj.Chart.Series) {
+			if err := d.checkChartSize(sheet, obj.Chart); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return d.layoutCommand(sheet, label, nil, func(l *model.Layout) {
@@ -151,19 +162,49 @@ type SeriesData struct {
 	X []*float64
 }
 
-// ChartData evaluates the references of a chart.
+// Limits on the cells a chart reads: one full column per reference.
+const (
+	maxChartRefCells = model.MaxRows
+	maxChartCells    = 4 * model.MaxRows
+)
+
+var errChartTooLarge = errors.New("圖表的資料範圍太大，請選取較小的範圍")
+
+// checkChartSize rejects series that ChartData would leave empty.
+func (d *Document) checkChartSize(sheet int, c *model.Chart) error {
+	total := 0
+	for i, s := range c.Series {
+		refs := []string{s.Name, s.Values}
+		if i == 0 || c.Type == "scatter" {
+			refs = append(refs, s.Categories) // 其他數列不讀取類別
+		}
+		for _, f := range refs {
+			if _, rg, ok := d.chartRange(sheet, f); ok {
+				n := rg.CellCount()
+				if total += n; n > maxChartRefCells || total > maxChartCells {
+					return errChartTooLarge
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// ChartData evaluates the references of a chart. References over the
+// size limits come out empty.
 func (d *Document) ChartData(sheet int, c *model.Chart, display DisplayFunc) ChartData {
 	var out ChartData
+	budget := maxChartCells
 	for i, s := range c.Series {
 		sd := SeriesData{Name: fmt.Sprintf(i18n.T("數列%d"), i+1)}
 		if s.Name != "" {
-			if names := d.chartTexts(sheet, s.Name, display); len(names) > 0 {
+			if names := d.chartTexts(sheet, s.Name, display, &budget); len(names) > 0 {
 				sd.Name = strings.Join(names, " ")
 			}
 		}
-		sd.Values = d.chartNumbers(sheet, s.Values)
+		sd.Values = d.chartNumbers(sheet, s.Values, &budget)
 		if c.Type == "scatter" && s.Categories != "" {
-			sd.X = d.chartNumbers(sheet, s.Categories)
+			sd.X = d.chartNumbers(sheet, s.Categories, &budget)
 		}
 		if i == 0 && s.Categories != "" {
 			categoryDisplay := display
@@ -175,7 +216,7 @@ func (d *Document) ChartData(sheet int, c *model.Chart, display DisplayFunc) Cha
 					return display(sh, row, col, cell)
 				}
 			}
-			out.Categories = d.chartTexts(sheet, s.Categories, categoryDisplay)
+			out.Categories = d.chartTexts(sheet, s.Categories, categoryDisplay, &budget)
 		} else if i == 0 && s.CategoryLabels != nil {
 			out.Categories = append([]string{}, s.CategoryLabels...)
 		}
@@ -195,39 +236,54 @@ func (d *Document) ChartData(sheet int, c *model.Chart, display DisplayFunc) Cha
 	return out
 }
 
-// chartCells visits the cells of a reference formula in order.
-func (d *Document) chartCells(sheet int, formula string, fn func(sh *model.Sheet, row, col int, c model.Cell)) bool {
-	if strings.HasPrefix(formula, `"`) {
-		return false
+// chartRange resolves a reference formula; long ranges end at the used
+// area.
+func (d *Document) chartRange(sheet int, formula string) (*model.Sheet, model.Range, bool) {
+	if formula == "" || strings.HasPrefix(formula, `"`) {
+		return nil, model.Range{}, false
 	}
 	node, err := parser.Parse(formula)
 	if err != nil {
-		return false
+		return nil, model.Range{}, false
 	}
 	v := d.calc.ReferenceAt(node, sheet, 0, 0)
 	if v.Kind != eval.KRef {
-		return false
+		return nil, model.Range{}, false
 	}
 	r := v.Ref
 	if r.Sheet < 0 || r.Sheet >= len(d.wb.Sheets) {
-		return false
+		return nil, model.Range{}, false
 	}
 	sh := d.wb.Sheets[r.Sheet]
 	rg := r.Range()
 	if rows, cols := sh.UsedRange(); rg.R1-rg.R0 > 10000 || rg.C1-rg.C0 > 10000 {
 		rg.R1, rg.C1 = min(rg.R1, max(rg.R0, rows-1)), min(rg.C1, max(rg.C0, cols-1))
 	}
+	return sh, rg, true
+}
+
+// chartCells visits the cells of a reference formula in order, taking
+// them from budget.
+func (d *Document) chartCells(sheet int, formula string, budget *int, fn func(sh *model.Sheet, row, col int, c model.Cell)) {
+	sh, rg, ok := d.chartRange(sheet, formula)
+	if !ok {
+		return
+	}
+	n := rg.CellCount()
+	if n > maxChartRefCells || n > *budget {
+		return
+	}
+	*budget -= n
 	for row := rg.R0; row <= rg.R1; row++ {
 		for col := rg.C0; col <= rg.C1; col++ {
 			fn(sh, row, col, sh.Get(row, col))
 		}
 	}
-	return true
 }
 
-func (d *Document) chartNumbers(sheet int, formula string) []*float64 {
+func (d *Document) chartNumbers(sheet int, formula string, budget *int) []*float64 {
 	var out []*float64
-	d.chartCells(sheet, formula, func(_ *model.Sheet, _, _ int, c model.Cell) {
+	d.chartCells(sheet, formula, budget, func(_ *model.Sheet, _, _ int, c model.Cell) {
 		if c.Kind == model.KindNumber {
 			v := c.Num
 			out = append(out, &v)
@@ -238,12 +294,12 @@ func (d *Document) chartNumbers(sheet int, formula string) []*float64 {
 	return out
 }
 
-func (d *Document) chartTexts(sheet int, formula string, display DisplayFunc) []string {
+func (d *Document) chartTexts(sheet int, formula string, display DisplayFunc, budget *int) []string {
 	if strings.HasPrefix(formula, `"`) {
 		return []string{strings.Trim(formula, `"`)}
 	}
 	var out []string
-	d.chartCells(sheet, formula, func(sh *model.Sheet, row, col int, c model.Cell) {
+	d.chartCells(sheet, formula, budget, func(sh *model.Sheet, row, col int, c model.Cell) {
 		if c.HasContent() {
 			out = append(out, display(sh, row, col, c))
 		} else {
@@ -350,7 +406,8 @@ func (d *Document) ChartFromRange(sheet int, rg model.Range, typ string) (*model
 		}
 	}
 	if len(chart.Series) == 1 && chart.Series[0].Name != "" {
-		chart.Title = strings.Join(d.chartTexts(sheet, chart.Series[0].Name, func(sh *model.Sheet, row, col int, c model.Cell) string { return c.Display() }), " ")
+		budget := maxChartCells
+		chart.Title = strings.Join(d.chartTexts(sheet, chart.Series[0].Name, func(sh *model.Sheet, row, col int, c model.Cell) string { return c.Display() }, &budget), " ")
 	}
 	return chart, nil
 }

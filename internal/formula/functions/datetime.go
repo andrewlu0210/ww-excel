@@ -155,13 +155,17 @@ func init() {
 	})
 }
 
-// serialArg reads a date serial; negative serials are #NUM!.
+// maxSerial is 9999-12-31, the last date Excel supports.
+const maxSerial = 2958465
+
+// serialArg reads a date serial; serials outside Excel's dates (negative
+// or after 9999-12-31) are #NUM!. 這也限制了逐日、逐年迴圈的次數。
 func serialArg(a *eval.Args, i int) (float64, eval.Value) {
 	s, err := a.Number(i, 0)
 	if err.IsErr() {
 		return 0, err
 	}
-	if s < 0 {
+	if s < 0 || s >= maxSerial+1 {
 		return 0, errNum
 	}
 	return s, eval.Empty

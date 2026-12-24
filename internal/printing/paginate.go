@@ -5,6 +5,7 @@ package printing
 
 import (
 	"errors"
+	"fmt"
 
 	"ww-excel/internal/model"
 )
@@ -47,6 +48,9 @@ type Plan struct {
 }
 
 var ErrNothing = errors.New("沒有可以列印的內容")
+
+// maxPages bounds a print job. 遠處只有一個儲存格有值時，頁數可達數千萬。
+const maxPages = 10_000
 
 // Paginate splits the print area into pages. Pages go down, then over,
 // like Excel's default page order.
@@ -106,6 +110,9 @@ func Paginate(sh *model.Sheet, ps model.PageSetup) (*Plan, error) {
 
 	colBands := bands(area.C0, area.C1, func(c int) float64 { return colPt(c) * p.Scale }, p.W-extraW*p.Scale)
 	rowBands := bands(area.R0, area.R1, func(r int) float64 { return rowPt(r) * p.Scale }, p.H-extraH*p.Scale)
+	if n := len(colBands) * len(rowBands); n > maxPages {
+		return nil, fmt.Errorf("要列印的頁數太多（%d 頁，上限 %d 頁），請設定列印範圍或縮小比例", n, maxPages)
+	}
 	for _, cb := range colBands {
 		for _, rb := range rowBands {
 			p.Pages = append(p.Pages, Page{Number: len(p.Pages) + 1, Rows: rb, Cols: cb})

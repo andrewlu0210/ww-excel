@@ -52,7 +52,7 @@ func (s *SheetService) Copy(ctx context.Context, sheet int, rg RangeDTO, cut boo
 			return
 		}
 		version = d.Version()
-		res.Text, res.HTML = clipText(clip)
+		res.Text, res.HTML, err = clipText(clip)
 	})
 	if err != nil {
 		return res, err
@@ -88,9 +88,19 @@ func normalizeEOL(s string) string {
 }
 
 // clipText renders a clip as TSV and as an HTML table with the cells'
-// basic formatting, for other apps.
-func clipText(clip *document.Clip) (string, string) {
+// basic formatting, for other apps. 範圍過大（整欄、整張工作表）時只輸出到
+// 最後一個有內容或格式的儲存格；仍然過大則回傳錯誤。
+func clipText(clip *document.Clip) (string, string, error) {
 	rows, cols := clip.Rows(), clip.Cols()
+	if rows > command.MaxFillCells/cols {
+		rows, cols = 1, 1
+		for _, cc := range clip.Cells {
+			rows, cols = max(rows, cc.Row+1), max(cols, cc.Col+1)
+		}
+		if rows > command.MaxFillCells/cols {
+			return "", "", document.ErrClipTooLarge
+		}
+	}
 	type cellText struct {
 		v  string
 		st model.Style
@@ -118,7 +128,7 @@ func clipText(clip *document.Clip) (string, string) {
 		tsv.WriteString("\n")
 	}
 	h.WriteString("</table>")
-	return tsv.String(), h.String()
+	return tsv.String(), h.String(), nil
 }
 
 func quoteTSV(v string) string {

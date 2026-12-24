@@ -5,6 +5,7 @@ package eval
 import (
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"ww-excel/internal/model"
 	"ww-excel/internal/numfmt"
@@ -54,6 +55,15 @@ func (r *Ref) Range() model.Range {
 }
 
 var Empty = Value{}
+
+// MaxText is Excel's limit on the characters of a text value.
+const MaxText = 32767
+
+// textTooLong reports whether the texts joined exceed MaxText.
+func textTooLong(a, b string) bool {
+	// 位元組數不超過上限時，字元數必定也不超過，可略過逐字計數
+	return len(a)+len(b) > MaxText && utf8.RuneCountInString(a)+utf8.RuneCountInString(b) > MaxText
+}
 
 // Number returns a number value; NaN and infinities become #NUM!.
 func Number(n float64) Value {

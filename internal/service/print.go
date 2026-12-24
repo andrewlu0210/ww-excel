@@ -18,6 +18,7 @@ import (
 
 	"ww-excel/internal/command"
 	"ww-excel/internal/document"
+	"ww-excel/internal/importguard"
 	"ww-excel/internal/model"
 	"ww-excel/internal/printing"
 )
@@ -321,8 +322,18 @@ func (ds *DocumentService) InsertPicture(ctx context.Context, sheet, row, col in
 	return ds.AddPictureFile(ctx, sheet, row, col, path)
 }
 
+var (
+	errPictureTooLarge  = errors.New("圖片太大（上限 6,400 萬像素、64 MB），請縮小後再插入")
+	errPicturesTooLarge = errors.New("活頁簿的圖片總像素超過上限（6,400 萬），請縮小圖片後再插入")
+)
+
 // AddPictureFile places a picture file at a cell (also used by tests).
 func (ds *DocumentService) AddPictureFile(ctx context.Context, sheet, row, col int, path string) error {
+	if fi, err := os.Stat(path); err != nil {
+		return err
+	} else if fi.Size() > importguard.DefaultLimits().Data {
+		return errPictureTooLarge
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -330,6 +341,10 @@ func (ds *DocumentService) AddPictureFile(ctx context.Context, sheet, row, col i
 	cfg, _, err := image.DecodeConfig(strings.NewReader(string(data)))
 	if err != nil {
 		return errors.New("無法辨識的圖片格式")
+	}
+	pixels, err := importguard.ImagePixels(data)
+	if err != nil {
+		return errPictureTooLarge
 	}
 	w, h := float64(cfg.Width), float64(cfg.Height)
 	if w > 480 {
@@ -340,6 +355,19 @@ func (ds *DocumentService) AddPictureFile(ctx context.Context, sheet, row, col i
 		ext = ".jpg"
 	}
 	return ds.sheetChange(ctx, func(d *document.Document) (command.Command, error) {
+		// 與開檔使用相同的總量上限，否則存檔後會無法重新開啟
+		total := pixels
+		for _, sh := range d.Workbook().Sheets {
+			for _, o := range sh.Layout.Objects {
+				if o.Image != nil {
+					n, _ := importguard.ImagePixels(o.Image.Data)
+					total += n
+				}
+			}
+		}
+		if total > importguard.MaxImagePixels {
+			return nil, errPicturesTooLarge
+		}
 		cmd, _, err := d.AddObjectCommand(sheet, model.Object{Kind: model.ObjectImage, Anchor: model.Anchor{Row: row, Col: col}, W: w, H: h, Image: &model.Image{Data: data, Ext: ext}})
 		return cmd, err
 	})

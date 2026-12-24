@@ -560,11 +560,7 @@ func init() {
 		if !cum {
 			return eval.Number(pmf(k))
 		}
-		t := 0.0
-		for i := 0.0; i <= k; i++ {
-			t += pmf(i)
-		}
-		return eval.Number(math.Min(t, 1))
+		return cumulative(k, m, pmf)
 	})
 	alias("POISSON", "POISSON.DIST")
 	reg(catStat, "BINOM.DIST", 4, 4, "number_s, trials, probability_s, cumulative", "傳回二項分配", func(a *eval.Args) eval.Value {
@@ -584,11 +580,7 @@ func init() {
 		if !cum {
 			return eval.Number(pmf(k))
 		}
-		t := 0.0
-		for i := 0.0; i <= k; i++ {
-			t += pmf(i)
-		}
-		return eval.Number(math.Min(t, 1))
+		return cumulative(k, n*p, pmf)
 	})
 	alias("BINOMDIST", "BINOM.DIST")
 
@@ -1212,6 +1204,23 @@ func tCDF(t, df float64) float64 {
 		return 1 - tail
 	}
 	return tail
+}
+
+// cumulative sums pmf(0..k) of a Poisson or binomial distribution.
+// 只加總平均值附近的項：依 Chernoff bound，範圍外的總和小於 e^-800，
+// 在 float64 中等於 0，因此不影響結果，也不必隨 k 逐項計算。
+func cumulative(k, mean float64, pmf func(float64) float64) eval.Value {
+	spread := 40 * math.Sqrt(mean)
+	lo := math.Max(0, math.Floor(mean-spread))
+	hi := math.Min(k, math.Ceil(mean+spread+1600))
+	if hi >= maxExactInt || hi-lo > maxTerms {
+		return errNum
+	}
+	t := 0.0
+	for i := lo; i <= hi; i++ {
+		t += pmf(i)
+	}
+	return eval.Number(math.Min(t, 1))
 }
 
 // invert solves cdf(x) = p for an increasing cdf by bisection, widening

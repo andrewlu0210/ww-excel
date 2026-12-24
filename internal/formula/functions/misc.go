@@ -731,7 +731,7 @@ func workday(a *eval.Args, weekendArg int) eval.Value {
 	}
 	for days > 0 {
 		d += step
-		if d < 0 {
+		if d < 0 || d > maxSerial {
 			return errNum
 		}
 		if !mask[numfmt.Weekday(d)] && !hol[d] {

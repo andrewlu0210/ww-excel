@@ -11,7 +11,7 @@ import (
 )
 
 // Excel limits text in a cell to 32,767 characters.
-const maxText = 32767
+const maxText = eval.MaxText
 
 func init() {
 	reg(catText, "LEN", 1, 1, "text", "傳回文字的字元數", func(a *eval.Args) eval.Value {
@@ -85,6 +85,11 @@ func init() {
 			return eval.Text(s)
 		}
 		if !a.Has(3) {
+			// 取代前先算出結果長度，短字串大量取代成長字串時可達 1 GB
+			grow := utf8.RuneCountInString(repl) - utf8.RuneCountInString(old)
+			if utf8.RuneCountInString(s)+strings.Count(s, old)*grow > maxText {
+				return errValue
+			}
 			return limitText(strings.ReplaceAll(s, old, repl))
 		}
 		nth, err := a.Int(3, 0)
@@ -178,7 +183,7 @@ func init() {
 		return eval.Text(s)
 	})
 	reg(catText, "CONCAT", 1, variadic, "text1, [text2], ...", "合併多個文字或範圍", func(a *eval.Args) eval.Value {
-		var b strings.Builder
+		var b textBuilder
 		var errv eval.Value
 		a.EachValue(0, func(v eval.Value, _ bool) bool {
 			s, err := eval.ToText(v)
@@ -186,24 +191,24 @@ func init() {
 				errv = err
 				return false
 			}
-			b.WriteString(s)
+			b.add(s)
 			return true
 		})
 		if errv.IsErr() {
 			return errv
 		}
-		return limitText(b.String())
+		return b.value()
 	})
 	reg(catText, "CONCATENATE", 1, variadic, "text1, [text2], ...", "合併多個文字", func(a *eval.Args) eval.Value {
-		var b strings.Builder
+		var b textBuilder
 		for i := 0; i < a.Len(); i++ {
 			s, err := a.Text(i, "")
 			if err.IsErr() {
 				return err
 			}
-			b.WriteString(s)
+			b.add(s)
 		}
-		return limitText(b.String())
+		return b.value()
 	})
 	reg(catText, "TEXTJOIN", 3, variadic, "delimiter, ignore_empty, text1, ...", "以分隔符號合併多個文字或範圍", func(a *eval.Args) eval.Value {
 		sep, err := a.Text(0, "")
@@ -214,7 +219,8 @@ func init() {
 		if err.IsErr() {
 			return err
 		}
-		var parts []string
+		var b textBuilder
+		first := true
 		var errv eval.Value
 		a.EachValue(2, func(v eval.Value, _ bool) bool {
 			s, err := eval.ToText(v)
@@ -223,14 +229,18 @@ func init() {
 				return false
 			}
 			if s != "" || !ignore {
-				parts = append(parts, s)
+				if !first {
+					b.add(sep)
+				}
+				first = false
+				b.add(s)
 			}
 			return true
 		})
 		if errv.IsErr() {
 			return errv
 		}
-		return limitText(strings.Join(parts, sep))
+		return b.value()
 	})
 	reg(catText, "REPT", 2, 2, "text, number_times", "將文字重複指定次數", func(a *eval.Args) eval.Value {
 		s, err := a.Text(0, "")
@@ -298,6 +308,29 @@ func textCount(a *eval.Args) ([]rune, int, eval.Value) {
 		return nil, 0, errValue
 	}
 	return []rune(s), n, eval.Empty
+}
+
+// textBuilder joins texts, and stops storing them once the result is
+// over the limit: joining a whole column could otherwise take gigabytes.
+type textBuilder struct {
+	b     strings.Builder
+	chars int
+}
+
+func (t *textBuilder) add(s string) {
+	if t.chars > maxText {
+		return
+	}
+	if t.chars += utf8.RuneCountInString(s); t.chars <= maxText {
+		t.b.WriteString(s)
+	}
+}
+
+func (t *textBuilder) value() eval.Value {
+	if t.chars > maxText {
+		return errValue
+	}
+	return eval.Text(t.b.String())
 }
 
 func limitText(s string) eval.Value {
