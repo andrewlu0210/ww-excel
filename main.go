@@ -118,13 +118,21 @@ func main() {
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 			// 列印預覽會按需產生 PDF；網頁無法直接使用的字型則由 CoreText 提供。
-			Middleware: application.ChainMiddleware(service.PrintHandler, service.FontHandler),
+			Middleware: application.ChainMiddleware(service.RecoverHandler, service.PrintHandler, service.FontHandler),
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 		// ⌘Q 不會經過視窗的 closing hooks，因此在此逐一確認未儲存的文件後再結束程式。
-		ShouldQuit: a.shouldQuit,
+		// Cocoa 直接呼叫此函式，不經過 PanicHandler；失敗時不結束，以免遺失文件。
+		ShouldQuit: func() (quit bool) {
+			service.Guard("quit", func() { quit = a.shouldQuit() })
+			return quit
+		},
+		// 預設的 handler 會結束 App；改為記錄錯誤，讓使用者仍能儲存文件。
+		PanicHandler: func(p *application.PanicDetails) {
+			log.Printf("panic: %v\n%s", p.Error, p.FullStackTrace)
+		},
 		// 正常結束程式時，清除所有復原快照。
 		OnShutdown: func() {
 			for _, s := range a.hub.All() {
@@ -144,9 +152,11 @@ func main() {
 
 	stopAutosave := make(chan struct{})
 	defer close(stopAutosave)
-	go a.autosave.Run(func() time.Duration {
-		return time.Duration(a.settings.Get().AutoRecoverMinutes) * time.Minute
-	}, stopAutosave)
+	service.Go("autosave", func() {
+		a.autosave.Run(func() time.Duration {
+			return time.Duration(a.settings.Get().AutoRecoverMinutes) * time.Minute
+		}, stopAutosave)
+	})
 
 	a.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		// 直接啟動執行檔時，Finder 無法提供 App bundle 圖示。
@@ -155,9 +165,9 @@ func main() {
 		onMain(func() { setApplicationDisplayName(applicationDisplayName()) })
 		setAppearance(a.settings.Get().Appearance)
 		// 若上次 session 異常結束，提供快照復原。
-		go service.Recover(a.docs, service.WindowContext(first.win), a.autosave.Store)
+		service.Go("recover", func() { service.Recover(a.docs, service.WindowContext(first.win), a.autosave.Store) })
 		if a.settings.Get().CheckUpdates && !unattended() {
-			go a.checkUpdates(false)
+			service.Go("update", func() { a.checkUpdates(false) })
 		}
 	})
 
@@ -166,16 +176,16 @@ func main() {
 	if len(os.Args) > 1 {
 		paths := os.Args[1:]
 		a.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-			go func() {
+			service.Go("open", func() {
 				for _, p := range paths {
 					a.docs.OpenFile(service.WindowContext(first.win), p)
 				}
-			}()
+			})
 		})
 	}
 	a.app.Event.OnApplicationEvent(events.Common.ApplicationOpenedWithFile, func(e *application.ApplicationEvent) {
 		if path := e.Context().Filename(); path != "" {
-			go a.docs.OpenFile(a.currentContext(), path)
+			service.Go("open", func() { a.docs.OpenFile(a.currentContext(), path) })
 		}
 	})
 
@@ -251,12 +261,12 @@ func (a *docApp) openWindow(doc *document.Document) *docWindow {
 			return
 		}
 		e.Cancel()
-		go func() {
+		service.Go("close", func() {
 			if a.docs.ConfirmClose(service.WindowContext(w.win)) {
 				w.approved.Store(true)
 				w.win.Close()
 			}
-		}()
+		})
 	})
 	return w
 }
@@ -304,12 +314,9 @@ func (a *docApp) settingsChanged(old, cur service.UISettings) {
 	}
 	if old.Lang != cur.Lang {
 		a.setMenus()
-		a.mu.Lock()
-		for _, w := range a.windows {
-			st := w.session.State()
-			w.win.SetTitle(windowTitle(st))
+		for _, w := range a.openWindows() {
+			w.win.SetTitle(windowTitle(w.session.State()))
 		}
-		a.mu.Unlock()
 		if w := a.app.Window.Current(); w != nil {
 			if dw := a.windowFor(w); dw != nil {
 				a.updateMenus(dw.session.State())
@@ -361,22 +368,32 @@ func (a *docApp) windowFor(w application.Window) *docWindow {
 	return a.windows[w.ID()]
 }
 
+// openWindows 複製目前的視窗清單。呼叫端不得持有 a.mu 等待 main thread
+// 或文件鎖：main thread 可能正在 shouldQuit 等待 a.mu，造成互相等待。
+func (a *docApp) openWindows() []*docWindow {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]*docWindow, 0, len(a.windows))
+	for _, w := range a.windows {
+		out = append(out, w)
+	}
+	return out
+}
+
 func (a *docApp) shouldQuit() bool {
 	if a.quitApproved.Load() {
 		return true
 	}
-	a.mu.Lock()
 	var dirty []*docWindow
-	for _, w := range a.windows {
+	for _, w := range a.openWindows() {
 		if w.session.Dirty() {
 			dirty = append(dirty, w)
 		}
 	}
-	a.mu.Unlock()
 	if len(dirty) == 0 {
 		return true
 	}
-	go func() {
+	service.Go("quit", func() {
 		for _, w := range dirty {
 			w.win.Focus()
 			if !a.docs.ConfirmClose(service.WindowContext(w.win)) {
@@ -385,7 +402,7 @@ func (a *docApp) shouldQuit() bool {
 		}
 		a.quitApproved.Store(true)
 		a.app.Quit()
-	}()
+	})
 	return false
 }
 
@@ -575,7 +592,7 @@ func buildMenu(a *docApp) *appMenus {
 	root.AddRole(application.WindowMenu)
 
 	help := root.AddSubmenu(T("說明"))
-	help.Add(T("檢查更新…")).OnClick(func(*application.Context) { go a.checkUpdates(true) })
+	help.Add(T("檢查更新…")).OnClick(func(*application.Context) { service.Go("update", func() { a.checkUpdates(true) }) })
 	return m
 }
 
@@ -591,7 +608,7 @@ func (m *appMenus) setRecent(a *docApp, files []string) {
 			if _, err := os.Stat(path); err != nil {
 				a.recent.Remove(path)
 			}
-			go a.docs.OpenFile(a.currentContext(), path)
+			service.Go("open", func() { a.docs.OpenFile(a.currentContext(), path) })
 		})
 	}
 	if len(files) > 0 {

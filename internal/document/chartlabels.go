@@ -75,6 +75,7 @@ func (d *Document) ChartLabelTexts(sheet int, c *model.Chart, data ChartData, in
 	}
 	labels := *c.Series[index].Labels
 	labels.Points = map[int]model.ChartLabelPoint{}
+	budget := maxChartCells
 	for key, point := range c.Series[index].Labels.Points {
 		if point.Reference != "" {
 			texts := d.chartTexts(sheet, point.Reference, func(sh *model.Sheet, row, col int, cell model.Cell) string {
@@ -86,7 +87,7 @@ func (d *Document) ChartLabelTexts(sheet int, c *model.Chart, data ChartData, in
 					return numfmt.Format(cell.Num, d.wb.StyleTable().Get(style).NumFmt)
 				}
 				return cell.Display()
-			})
+			}, &budget)
 			if len(texts) > 0 {
 				text := strings.Join(texts, "\n")
 				point.CustomText = &text
@@ -107,7 +108,8 @@ func (d *Document) MoveChartLabelCommand(sheet, id, series, point int, x, y floa
 		return nil, errors.New("圖表不存在或無法編輯")
 	}
 	c := object.Chart
-	if series < 0 || series >= len(c.Series) || point < 0 || point >= len(d.chartNumbers(sheet, c.Series[series].Values)) {
+	budget := maxChartCells
+	if series < 0 || series >= len(c.Series) || point < 0 || point >= len(d.chartNumbers(sheet, c.Series[series].Values, &budget)) {
 		return nil, errors.New("圖表資料點不存在")
 	}
 	if math.IsNaN(x) || math.IsNaN(y) || math.IsInf(x, 0) || math.IsInf(y, 0) || x < -2 || x > 2 || y < -2 || y > 2 {

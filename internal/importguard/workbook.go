@@ -14,6 +14,22 @@ import (
 	"ww-excel/internal/model"
 )
 
+// MaxImagePixels bounds the decoded pixels of all pictures in a workbook.
+const MaxImagePixels = 64_000_000
+
+// ImagePixels returns the pixel count of a picture without decoding it.
+// Pictures in an unknown format count as 0; they are never decoded.
+func ImagePixels(data []byte) (int64, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, nil
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxImagePixels/cfg.Height {
+		return 0, Exceeded("圖片像素數", MaxImagePixels)
+	}
+	return int64(cfg.Width) * int64(cfg.Height), nil
+}
+
 // Workbook validates model-level resources before formula calculation/rendering.
 func Workbook(ctx context.Context, wb *model.Workbook) error {
 	l := Policy(ctx)
@@ -84,15 +100,12 @@ func Workbook(ctx context.Context, wb *model.Workbook) error {
 				if int64(len(o.Image.Data)) > l.Data {
 					return Exceeded("圖片資料大小", l.Data)
 				}
-				cfg, _, e := image.DecodeConfig(bytes.NewReader(o.Image.Data))
-				if e == nil && (cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 64_000_000/cfg.Height) {
-					return Exceeded("圖片像素數", 64_000_000)
+				n, e := ImagePixels(o.Image.Data)
+				if e != nil {
+					return e
 				}
-				if e == nil {
-					decodedPixels += int64(cfg.Width) * int64(cfg.Height)
-					if decodedPixels > 64_000_000 {
-						return Exceeded("圖片總像素數", 64_000_000)
-					}
+				if decodedPixels += n; decodedPixels > MaxImagePixels {
+					return Exceeded("圖片總像素數", MaxImagePixels)
 				}
 			}
 		}

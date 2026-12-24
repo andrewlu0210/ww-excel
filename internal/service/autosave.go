@@ -34,7 +34,8 @@ func NewAutosaver(store *recovery.Store, hub *Hub) *Autosaver {
 // Tick snapshots every document changed since its last snapshot.
 func (a *Autosaver) Tick() {
 	for _, s := range a.hub.All() {
-		a.save(s)
+		// 逐份隔離：一份文件失敗不影響其他文件與之後的自動儲存
+		Guard("autosave", func() { a.save(s) })
 	}
 }
 

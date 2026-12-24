@@ -5,9 +5,11 @@ package document
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -91,11 +93,21 @@ func FromWorkbook(wb *model.Workbook, path string) *Document {
 
 // Recovered wraps a workbook restored from an autosave snapshot. It has
 // no path (saving asks where) and stays dirty until saved.
-func Recovered(wb *model.Workbook, title string) *Document {
-	d := FromWorkbook(wb, "")
+func Recovered(wb *model.Workbook, title string) (d *Document, err error) {
+	defer recoverLoad(&d, &err)
+	d = FromWorkbook(wb, "")
 	d.title = title
 	d.history.MarkUnsaved()
-	return d
+	return d, nil
+}
+
+// recoverLoad 將解析或計算時的 panic 轉成錯誤：開檔與復原可能在沒有
+// Wails recover 的 goroutine 執行，未處理的 panic 會結束整個 App。
+func recoverLoad(d **Document, err *error) {
+	if p := recover(); p != nil {
+		log.Printf("load: panic: %v\n%s", p, debug.Stack())
+		*d, *err = nil, fmt.Errorf("檔案內容異常，無法安全開啟：%v", p)
+	}
 }
 
 // Load opens a .xlsx, .wwx or .csv file.
@@ -104,7 +116,8 @@ func Load(path string) (*Document, error) {
 }
 
 // LoadContext publishes no document until parsing and calculation succeed.
-func LoadContext(ctx context.Context, path string) (*Document, error) {
+func LoadContext(ctx context.Context, path string) (doc *Document, err error) {
+	defer recoverLoad(&doc, &err)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
