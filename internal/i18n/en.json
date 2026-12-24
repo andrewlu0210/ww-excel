@@ -829,6 +829,7 @@
  "遞增排序": "Sort Ascending",
  "遞減排序": "Sort Descending",
  "選取範圍太大，無法複製": "The selection is too large to copy",
+ "貼上的範圍太大，請選取較小的範圍": "The paste area is too large. Select a smaller range.",
  "選擇填滿色彩": "Choose Fill Color",
  "選擇字型色彩": "Choose Font Color",
  "選擇性貼上": "Paste Special",

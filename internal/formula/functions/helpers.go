@@ -9,6 +9,15 @@ import (
 
 const variadic = -1
 
+const (
+	// maxExactInt (2^53): float64 從這裡開始無法表示每個整數，v++ 可能不會前進。
+	maxExactInt = 1 << 53
+	// maxPeriods 限制逐期計算的財務函數，避免極大的期數長時間鎖住文件。
+	maxPeriods = 1_000_000
+	// maxTerms 限制累計機率分配加總的項數。
+	maxTerms = 10_000_000
+)
+
 func reg(cat, name string, min, max int, sig, desc string, fn eval.Fn) {
 	eval.Register(eval.Def{Name: name, Min: min, Max: max, Sig: sig, Desc: desc, Category: cat, Fn: fn})
 }

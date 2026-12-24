@@ -11,7 +11,7 @@ import (
 )
 
 // Excel limits text in a cell to 32,767 characters.
-const maxText = 32767
+const maxText = eval.MaxText
 
 func init() {
 	reg(catText, "LEN", 1, 1, "text", "傳回文字的字元數", func(a *eval.Args) eval.Value {

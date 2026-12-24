@@ -32,7 +32,19 @@ type Clip struct {
 func (c *Clip) Rows() int { return c.Src.R1 - c.Src.R0 + 1 }
 func (c *Clip) Cols() int { return c.Src.C1 - c.Src.C0 + 1 }
 
-var ErrClipTooLarge = errors.New("選取範圍太大，無法複製")
+var (
+	ErrClipTooLarge  = errors.New("選取範圍太大，無法複製")
+	ErrPasteTooLarge = errors.New("貼上的範圍太大，請選取較小的範圍")
+)
+
+// checkPasteSize 在展開前限制貼上寫入的儲存格數，避免貼到整張工作表時耗盡記憶體。
+func (c *Clip) checkPasteSize(area model.Range, rows, cols int) error {
+	tiles := (area.R1 - area.R0 + 1) / rows * ((area.C1 - area.C0 + 1) / cols)
+	if tiles*(len(c.Cells)+len(c.Merges)) > command.MaxFillCells {
+		return ErrPasteTooLarge
+	}
+	return nil
+}
 
 // Copy captures a range of a sheet.
 func (d *Document) Copy(sheet int, rg model.Range, cut bool) (*Clip, error) {
@@ -117,8 +129,8 @@ func (d *Document) PasteCommand(clip *Clip, sheet int, dst model.Range, opt Past
 	if area.R1 >= model.MaxRows || area.C1 >= model.MaxCols {
 		return nil, model.Range{}, errors.New("無法貼上：貼上的區域超出工作表")
 	}
-	if tiles := (area.R1 - area.R0 + 1) / rows * ((area.C1 - area.C0 + 1) / cols); tiles*len(clip.Cells) > command.MaxFillCells {
-		return nil, model.Range{}, ErrClipTooLarge
+	if err := clip.checkPasteSize(area, rows, cols); err != nil {
+		return nil, model.Range{}, err
 	}
 	sh := d.wb.Sheets[sheet]
 	if err := checkMergeOverlap(sh.Layout.Merges, area); err != nil {
@@ -146,7 +158,8 @@ func (d *Document) PasteCommand(clip *Clip, sheet int, dst model.Range, opt Past
 			merges = append(merges, m)
 		}
 	}
-	for tr := area.R0; tr <= area.R1; tr += rows {
+	// 沒有合併儲存格時不必逐一走訪；空白範圍貼到整張工作表可達上百億次
+	for tr := area.R0; tr <= area.R1 && len(clip.Merges) > 0; tr += rows {
 		for tc := area.C0; tc <= area.C1; tc += cols {
 			for _, m := range clip.Merges {
 				if opt.Transpose {
@@ -191,7 +204,7 @@ func (d *Document) pasteCells(clip *Clip, sheet int, area model.Range, rows, col
 
 	written := map[[2]int]bool{}
 	var out []command.CellChange
-	for tr := area.R0; tr <= area.R1; tr += rows {
+	for tr := area.R0; tr <= area.R1 && len(clip.Cells) > 0; tr += rows {
 		for tc := area.C0; tc <= area.C1; tc += cols {
 			for _, cc := range clip.Cells {
 				dr, dc := cc.Row, cc.Col
@@ -484,6 +497,9 @@ func (d *Document) PasteTextCommand(sheet int, text string, dst model.Range) (co
 	area := PasteArea(clip.Rows(), clip.Cols(), dst)
 	if area.R1 >= model.MaxRows || area.C1 >= model.MaxCols {
 		return nil, model.Range{}, errors.New("無法貼上：貼上的區域超出工作表")
+	}
+	if err := clip.checkPasteSize(area, clip.Rows(), clip.Cols()); err != nil {
+		return nil, model.Range{}, err
 	}
 	sh := d.wb.Sheets[sheet]
 	if err := checkMergeOverlap(sh.Layout.Merges, area); err != nil {

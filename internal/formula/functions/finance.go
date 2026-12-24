@@ -141,7 +141,7 @@ func init() {
 			return err
 		}
 		start, end = math.Ceil(start), math.Floor(end)
-		if r <= 0 || n <= 0 || pv <= 0 || start < 1 || end < start || end > n || typ != 0 && typ != 1 {
+		if r <= 0 || n <= 0 || pv <= 0 || start < 1 || end < start || end > n || end > maxPeriods || typ != 0 && typ != 1 {
 			return errNum
 		}
 		p := pmt(r, n, pv, 0, typ)
@@ -337,7 +337,7 @@ func init() {
 		if err.IsErr() {
 			return err
 		}
-		if cost < 0 || salvage < 0 || life <= 0 || period <= 0 || period > life || factor <= 0 {
+		if cost < 0 || salvage < 0 || life <= 0 || period <= 0 || period > life || period > maxPeriods || factor <= 0 {
 			return errNum
 		}
 		book, dep := cost, 0.0
@@ -360,7 +360,7 @@ func init() {
 		if err.IsErr() {
 			return err
 		}
-		if cost < 0 || salvage < 0 || life <= 0 || period <= 0 || month < 1 || month > 12 || period > life+1 {
+		if cost < 0 || salvage < 0 || life <= 0 || period <= 0 || month < 1 || month > 12 || period > life+1 || period > maxPeriods {
 			return errNum
 		}
 		if cost == 0 {

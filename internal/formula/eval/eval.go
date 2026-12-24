@@ -301,6 +301,10 @@ func binary(op string, a, b Value) Value {
 		if err.IsErr() {
 			return err
 		}
+		// 串接前先檢查：=A1&A1 向下填滿時長度逐列加倍，會耗盡記憶體
+		if textTooLong(x, y) {
+			return Err(model.ErrValue)
+		}
 		return Text(x + y)
 	case "=", "<>", "<", ">", "<=", ">=":
 		if a.IsErr() {

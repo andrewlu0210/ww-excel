@@ -76,7 +76,8 @@ func init() {
 			return errNum
 		}
 		p := 1.0
-		for i := n; i > 1; i -= 2 {
+		// 乘積溢位後結果必為 #NUM!；提早結束也避免極大的 i 減 2 後不變而無法結束
+		for i := n; i > 1 && !math.IsInf(p, 0); i -= 2 {
 			p *= i
 		}
 		return eval.Number(p)
@@ -116,10 +117,13 @@ func init() {
 			acc := start
 			for _, x := range xs {
 				x = math.Floor(x)
-				if x < 0 {
+				if x < 0 || x >= maxExactInt {
 					return errNum
 				}
-				acc = f(acc, x)
+				// LCM 溢位成 Inf 後，輾轉相除會因 NaN 而無法結束
+				if acc = f(acc, x); acc >= maxExactInt {
+					return errNum
+				}
 			}
 			return eval.Number(acc)
 		})
@@ -431,7 +435,7 @@ func pad(s string, width int) string {
 }
 
 // awayToMultiple rounds x away from zero to the next value v with
-// v mod m == r (EVEN: m=2 r=0; ODD: m=2 r=1).
+// v mod m == r (EVEN: m=2 r=0; ODD: m=2 r=1). NaN if there is none.
 func awayToMultiple(x, m, r float64) float64 {
 	sign := 1.0
 	if x < 0 {
@@ -439,6 +443,9 @@ func awayToMultiple(x, m, r float64) float64 {
 	}
 	v := math.Ceil(x)
 	for math.Mod(v, m) != r {
+		if v >= maxExactInt {
+			return math.NaN() // 此範圍的 float64 加 1 不變，找不到奇數
+		}
 		v++
 	}
 	return sign * v
