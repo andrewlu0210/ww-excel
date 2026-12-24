@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"ww-excel/internal/applog"
 	"ww-excel/internal/document"
 	"ww-excel/internal/i18n"
 	"ww-excel/internal/model"
@@ -81,11 +83,13 @@ func main() {
 	a := &docApp{hub: service.NewHub(), windows: map[uint]*docWindow{}}
 	// 自動量測與測試模式不得修改使用者的偏好設定、最近使用的檔案或復原快照。
 	settingsPath, recoveryDir, recentPath := settings.DefaultPath(), recovery.DefaultDir(), service.DefaultRecentPath()
+	logDir := applog.DefaultDir()
 	preferred := preferredLanguages()
 	if unattended() {
 		tmp, _ := os.MkdirTemp("", "ww-excel-test")
 		settingsPath, recoveryDir = filepath.Join(tmp, "settings.json"), filepath.Join(tmp, "Recovery")
 		recentPath = filepath.Join(tmp, "recent.json")
+		logDir = filepath.Join(tmp, "Logs")
 		// 測試會比對中文 UI 文字；WW_LANG=en 可預覽英文 UI，
 		// 但依賴中文文字的檢查將無法通過。
 		preferred = []string{"zh-Hant-TW"}
@@ -93,6 +97,12 @@ func main() {
 			preferred = []string{l}
 		}
 	}
+	if logDir != "" {
+		if err := applog.Setup(logDir); err != nil {
+			log.Printf("log file: %v", err)
+		}
+	}
+	log.Printf("WW Excel %s started (%s/%s)", version, runtime.GOOS, runtime.GOARCH)
 	a.recent = service.LoadRecent(recentPath)
 	a.settings = service.NewSettingsService(settings.Load(settingsPath), preferred)
 	a.autosave = service.NewAutosaver(recovery.New(recoveryDir), a.hub)
@@ -133,6 +143,8 @@ func main() {
 		PanicHandler: func(p *application.PanicDetails) {
 			log.Printf("panic: %v\n%s", p.Error, p.FullStackTrace)
 		},
+		// 正式版的 Wails 預設會捨棄自己的錯誤訊息。
+		ErrorHandler: func(err error) { log.Printf("wails: %v", err) },
 		// 正常結束程式時，清除所有復原快照。
 		OnShutdown: func() {
 			for _, s := range a.hub.All() {
