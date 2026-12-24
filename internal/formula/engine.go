@@ -3,7 +3,9 @@
 //
 // Recalculation after an edit:
 //  1. Starting from the changed cells, walk dependents (BFS) and mark
-//     every affected formula dirty, recording edges between them.
+//     every affected formula dirty. Edges are not stored: they are read
+//     from the graph again when needed, so memory stays proportional to
+//     the number of formulas even when they all reference each other.
 //  2. Evaluate the dirty formulas in topological order (Kahn), so each
 //     formula sees up-to-date precedents. No recursion: chains of any
 //     length are fine.
@@ -120,13 +122,29 @@ func checkCalls(node ast.Node) error {
 
 func (e *Engine) compile(node ast.Node, sheet int) *compiled {
 	c := &compiled{node: node, volatile: eval.IsVolatile(node)}
-	e.collectAreas(node, sheet, c, 0)
+	// 每個名稱只展開一次：名稱互相或自我參照時，逐一展開會呈指數成長。
+	seen := map[string]bool{}
+	for pending := []ast.Node{node}; len(pending) > 0; {
+		next := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		e.collectAreas(next, sheet, c, func(name string) {
+			key := strings.ToLower(name)
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			if target, ok := e.name(name, sheet); ok {
+				c.volatile = c.volatile || eval.IsVolatile(target)
+				pending = append(pending, target)
+			}
+		})
+	}
 	return c
 }
 
-// collectAreas records the areas a formula depends on, following
-// defined names to the references they stand for.
-func (e *Engine) collectAreas(node ast.Node, sheet int, c *compiled, depth int) {
+// collectAreas records the areas a formula depends on, and reports the
+// defined names it uses to onName.
+func (e *Engine) collectAreas(node ast.Node, sheet int, c *compiled, onName func(string)) {
 	ast.Walk(node, func(n ast.Node) {
 		if e.check != nil {
 			if err := e.check(); err != nil {
@@ -163,13 +181,7 @@ func (e *Engine) collectAreas(node ast.Node, sheet int, c *compiled, depth int) 
 				c.areas = append(c.areas, depgraph.Area{Sheet: ref.Sheet, R0: ref.R0, C0: ref.C0, R1: ref.R1, C1: ref.C1})
 			}
 		case ast.Name:
-			if depth > 16 {
-				return
-			}
-			if target, ok := e.name(r.Name, sheet); ok {
-				c.volatile = c.volatile || eval.IsVolatile(target)
-				e.collectAreas(target, sheet, c, depth+1)
-			}
+			onName(r.Name)
 		}
 	})
 }
@@ -397,33 +409,40 @@ func (e *Engine) recalc(seeds []Key) []Key {
 	}
 	e.graph.Volatile(mark)
 
-	// BFS over dependents, recording edges between dirty formulas.
-	edges := map[Key][]Key{}
-	indeg := map[Key]int{}
-	for i := 0; i < len(queue); i++ {
+	// BFS over dependents. Each range is expanded once.
+	step := func() {
 		if e.check != nil {
 			if err := e.check(); err != nil {
 				panic(err)
 			}
 		}
-		x := queue[i]
-		local := map[Key]bool{}
-		e.graph.Dependents(x, func(d Key) {
-			if e.check != nil {
-				if err := e.check(); err != nil {
-					panic(err)
+	}
+	expanded := map[int]bool{}
+	for i := 0; i < len(queue); i++ {
+		step()
+		for it := e.graph.Successors(depgraph.Node{Key: queue[i]}); ; {
+			n, ok := it.Next()
+			if !ok {
+				break
+			}
+			step()
+			if n.Range == 0 {
+				mark(n.Key)
+				continue
+			}
+			if expanded[n.Range] {
+				continue
+			}
+			expanded[n.Range] = true
+			for deps := e.graph.Successors(n); ; {
+				d, ok := deps.Next()
+				if !ok {
+					break
 				}
+				step()
+				mark(d.Key)
 			}
-			if local[d] {
-				return
-			}
-			local[d] = true
-			if dirty[x] {
-				edges[x] = append(edges[x], d)
-				indeg[d]++
-			}
-			mark(d)
-		})
+		}
 	}
 
 	// Dirty formulas in discovery order, for deterministic evaluation.
@@ -446,12 +465,25 @@ func (e *Engine) recalc(seeds []Key) []Key {
 	// Kahn's algorithm, one wave of ready formulas at a time. A wave's
 	// formulas do not depend on each other, so large waves are computed
 	// in parallel (reads only) and their values written afterwards.
-	kahn := func(nodes []Key, indeg map[Key]int) {
+	kahn := func(nodes []Key) {
+		indeg := e.indegrees(nodes)
 		var ready []Key
 		for _, k := range nodes {
-			if indeg[k] == 0 {
+			if indeg[depgraph.Node{Key: k}] == 0 {
 				ready = append(ready, k)
 			}
+		}
+		// release counts off one evaluated precedent of n.
+		release := func(n depgraph.Node) bool {
+			left, tracked := indeg[n]
+			if !tracked {
+				return false
+			}
+			indeg[n] = left - 1
+			if left == 1 && n.Range == 0 {
+				ready = append(ready, n.Key)
+			}
+			return left == 1
 		}
 		for len(ready) > 0 {
 			if e.check != nil {
@@ -476,22 +508,27 @@ func (e *Engine) recalc(seeds []Key) []Key {
 				}
 			}
 			for _, k := range wave {
-				for _, d := range edges[k] {
-					if done[d] {
+				for it := e.graph.Successors(depgraph.Node{Key: k}); ; {
+					n, ok := it.Next()
+					if !ok {
+						break
+					}
+					if !release(n) || n.Range == 0 {
 						continue
 					}
-					if _, tracked := indeg[d]; !tracked {
-						continue
-					}
-					indeg[d]--
-					if indeg[d] == 0 {
-						ready = append(ready, d)
+					// Every cell of the range is up to date.
+					for deps := e.graph.Successors(n); ; {
+						d, ok := deps.Next()
+						if !ok {
+							break
+						}
+						release(d)
 					}
 				}
 			}
 		}
 	}
-	kahn(order, indeg)
+	kahn(order)
 
 	var rest []Key
 	for _, k := range order {
@@ -505,7 +542,7 @@ func (e *Engine) recalc(seeds []Key) []Key {
 
 	// Cycles: cells in a strongly connected component (or with a self
 	// reference) show 0; the cells downstream are evaluated after.
-	inCycle := cycleMembers(rest, edges, done)
+	inCycle := e.cycleMembers(rest)
 	for _, k := range rest {
 		if inCycle[k] {
 			done[k] = true
@@ -517,22 +554,45 @@ func (e *Engine) recalc(seeds []Key) []Key {
 	}
 
 	var downstream []Key
-	indeg2 := map[Key]int{}
 	for _, k := range rest {
 		if !inCycle[k] {
 			downstream = append(downstream, k)
-			indeg2[k] = 0
 		}
 	}
-	for _, k := range downstream {
-		for _, d := range edges[k] {
-			if _, ok := indeg2[d]; ok {
-				indeg2[d]++
-			}
-		}
-	}
-	kahn(downstream, indeg2)
+	kahn(downstream)
 	return changed
+}
+
+// indegrees counts, for each of the formulas and the ranges containing
+// any of them, how many precedents are among the formulas.
+func (e *Engine) indegrees(formulas []Key) map[depgraph.Node]int {
+	indeg := make(map[depgraph.Node]int, len(formulas))
+	for _, k := range formulas {
+		indeg[depgraph.Node{Key: k}] = 0
+	}
+	var ranges []depgraph.Node
+	count := func(from depgraph.Node) {
+		for it := e.graph.Successors(from); ; {
+			n, ok := it.Next()
+			if !ok {
+				return
+			}
+			old, tracked := indeg[n]
+			if n.Range != 0 && !tracked {
+				ranges = append(ranges, n)
+			} else if !tracked {
+				continue
+			}
+			indeg[n] = old + 1
+		}
+	}
+	for _, k := range formulas {
+		count(depgraph.Node{Key: k})
+	}
+	for _, r := range ranges {
+		count(r)
+	}
+	return indeg
 }
 
 func lessKey(a, b Key) bool {
@@ -545,88 +605,76 @@ func lessKey(a, b Key) bool {
 	return a.Col < b.Col
 }
 
-// cycleMembers finds nodes on cycles among nodes (iterative Tarjan).
-func cycleMembers(nodes []Key, edges map[Key][]Key, done map[Key]bool) map[Key]bool {
-	in := map[Key]bool{}
-	for _, k := range nodes {
+// cycleMembers finds the formulas on cycles among formulas (iterative
+// Tarjan over cells and ranges).
+func (e *Engine) cycleMembers(formulas []Key) map[Key]bool {
+	in := make(map[Key]bool, len(formulas))
+	for _, k := range formulas {
 		in[k] = true
 	}
-	index := map[Key]int{}
-	low := map[Key]int{}
-	onStack := map[Key]bool{}
-	var stack []Key
+	index := map[depgraph.Node]int{}
+	low := map[depgraph.Node]int{}
+	onStack := map[depgraph.Node]bool{}
+	var stack []depgraph.Node
 	members := map[Key]bool{}
-	next := 0
 
 	type frame struct {
-		k Key
-		i int
+		n    depgraph.Node
+		next depgraph.Iter
 	}
-	for _, root := range nodes {
-		if _, seen := index[root]; seen {
+	var call []frame
+	visit := func(n depgraph.Node) {
+		index[n], low[n] = len(index), len(index)
+		stack = append(stack, n)
+		onStack[n] = true
+		call = append(call, frame{n, e.graph.Successors(n)})
+	}
+	for _, root := range formulas {
+		if _, seen := index[depgraph.Node{Key: root}]; seen {
 			continue
 		}
-		call := []frame{{root, 0}}
-		index[root], low[root] = next, next
-		next++
-		stack = append(stack, root)
-		onStack[root] = true
+		visit(depgraph.Node{Key: root})
 		for len(call) > 0 {
 			f := &call[len(call)-1]
-			out := edges[f.k]
-			if f.i < len(out) {
-				w := out[f.i]
-				f.i++
-				if !in[w] || done[w] {
+			if w, ok := f.next.Next(); ok {
+				if w.Range == 0 && !in[w.Key] {
 					continue
 				}
+				if w == f.n {
+					members[w.Key] = true // direct self reference
+				}
 				if _, seen := index[w]; !seen {
-					index[w], low[w] = next, next
-					next++
-					stack = append(stack, w)
-					onStack[w] = true
-					call = append(call, frame{w, 0})
+					visit(w)
 				} else if onStack[w] {
-					low[f.k] = min(low[f.k], index[w])
+					low[f.n] = min(low[f.n], index[w])
 				}
 				continue
 			}
-			// All edges of f.k visited.
-			if low[f.k] == index[f.k] {
-				var comp []Key
-				for {
-					w := stack[len(stack)-1]
-					stack = stack[:len(stack)-1]
+			// All successors of n visited.
+			n := f.n
+			if low[n] == index[n] {
+				at := len(stack) - 1
+				for stack[at] != n {
+					at--
+				}
+				comp := stack[at:]
+				for _, w := range comp {
 					onStack[w] = false
-					comp = append(comp, w)
-					if w == f.k {
-						break
+					// A cell and a range containing it are a cycle too.
+					if w.Range == 0 && len(comp) > 1 {
+						members[w.Key] = true
 					}
 				}
-				if len(comp) > 1 || selfLoop(f.k, edges) {
-					for _, w := range comp {
-						members[w] = true
-					}
-				}
+				stack = stack[:at]
 			}
-			k := f.k
 			call = call[:len(call)-1]
 			if len(call) > 0 {
-				parent := call[len(call)-1].k
-				low[parent] = min(low[parent], low[k])
+				parent := call[len(call)-1].n
+				low[parent] = min(low[parent], low[n])
 			}
 		}
 	}
 	return members
-}
-
-func selfLoop(k Key, edges map[Key][]Key) bool {
-	for _, d := range edges[k] {
-		if d == k {
-			return true
-		}
-	}
-	return false
 }
 
 // evalCell recalculates one formula cell; reports whether its value

@@ -58,7 +58,38 @@ func TestDependents(t *testing.T) {
 	g.Remove(f2)
 	g.Remove(f3)
 	g.Remove(Key{1, 0, 0})
-	if g.Len() != 0 || len(g.singles) != 0 || len(g.buckets) != 0 || len(g.large) != 0 || len(g.ranges) != 0 {
+	if g.Len() != 0 || len(g.singles) != 0 || len(g.buckets) != 0 || len(g.large) != 0 || len(g.ranges) != 0 || len(g.areas) != 0 {
 		t.Fatalf("graph not empty: %+v", g)
+	}
+}
+
+func TestSharedRangeRemoval(t *testing.T) {
+	for _, area := range []Area{{0, 0, 0, 9, 1}, {0, 0, 0, model.MaxRows - 1, 0}} {
+		g := New()
+		const n = 200 // 超過 depIndexFrom，涵蓋有索引的清單
+		for i := 0; i < n; i++ {
+			g.Set(Key{0, i, 9}, []Area{area, area, {0, 0, 0, 0, 0}}, false)
+		}
+		if len(g.ranges) != 1 {
+			t.Fatalf("ranges = %d, want 1 shared", len(g.ranges))
+		}
+		for i := 0; i < n; i += 2 {
+			g.Remove(Key{0, i, 9})
+		}
+		got := deps(g, Key{0, 0, 0})
+		if len(got) != n/2 {
+			t.Fatalf("dependents = %d, want %d", len(got), n/2)
+		}
+		for i, k := range got {
+			if k.Row != 2*i+1 {
+				t.Fatalf("dependent %d = %v", i, k)
+			}
+		}
+		for i := 1; i < n; i += 2 {
+			g.Remove(Key{0, i, 9})
+		}
+		if len(g.singles)+len(g.buckets)+len(g.large)+len(g.ranges)+len(g.areas) != 0 {
+			t.Fatalf("graph not empty: %+v", g)
+		}
 	}
 }

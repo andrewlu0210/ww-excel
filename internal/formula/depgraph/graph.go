@@ -4,9 +4,16 @@
 // by the storage blocks they cover, so a changed cell only checks the
 // ranges overlapping its block; ranges covering many blocks (A:A) are
 // kept in a short list that is scanned.
+//
+// Formulas referencing the same area share one range, which is a node of
+// the graph: N formulas over the same N cells need 2N links, not N².
 package depgraph
 
-import "ww-excel/internal/model"
+import (
+	"slices"
+
+	"ww-excel/internal/model"
+)
 
 type Key struct{ Sheet, Row, Col int }
 
@@ -38,8 +45,60 @@ type bucket struct {
 
 type rangeDep struct {
 	area    Area
-	dep     Key
+	deps    depList
 	buckets []bucket // nil when in the large list
+	large   int      // position in the large list
+}
+
+// depList is a set of formulas. Most have one or two, kept in a plain
+// slice; long lists get an index so adding and removing stays O(1).
+type depList struct {
+	list []ck
+	pos  map[ck]int
+}
+
+const depIndexFrom = 64
+
+func (l *depList) add(f ck) {
+	if l.pos == nil && len(l.list) >= depIndexFrom {
+		l.pos = make(map[ck]int, 2*len(l.list))
+		for i, k := range l.list {
+			l.pos[k] = i
+		}
+	}
+	if l.find(f) >= 0 {
+		return
+	}
+	if l.pos != nil {
+		l.pos[f] = len(l.list)
+	}
+	l.list = append(l.list, f)
+}
+
+func (l *depList) find(f ck) int {
+	if l.pos != nil {
+		if i, ok := l.pos[f]; ok {
+			return i
+		}
+		return -1
+	}
+	return slices.Index(l.list, f)
+}
+
+func (l *depList) remove(f ck) {
+	i := l.find(f)
+	if i < 0 {
+		return
+	}
+	last := len(l.list) - 1
+	l.list[i] = l.list[last]
+	l.list = l.list[:last]
+	if l.pos != nil {
+		if i < last {
+			l.pos[l.list[i]] = i
+		}
+		delete(l.pos, f)
+	}
 }
 
 type registration struct {
@@ -48,12 +107,12 @@ type registration struct {
 }
 
 type Graph struct {
-	// Formulas referencing each single cell. Most cells have one or
-	// two dependents, so a slice is far smaller than a set.
-	singles  map[ck][]ck
+	// Formulas referencing each single cell.
+	singles  map[ck]depList
 	ranges   map[int]*rangeDep
-	buckets  map[bucket]map[int]struct{}
-	large    map[int]struct{}
+	areas    map[Area]int // range ID of each referenced area
+	buckets  map[bucket][]int
+	large    []int
 	regs     map[ck]registration
 	volatile map[ck]struct{}
 	nextID   int
@@ -61,10 +120,10 @@ type Graph struct {
 
 func New() *Graph {
 	return &Graph{
-		singles:  map[ck][]ck{},
+		singles:  map[ck]depList{},
 		ranges:   map[int]*rangeDep{},
-		buckets:  map[bucket]map[int]struct{}{},
-		large:    map[int]struct{}{},
+		areas:    map[Area]int{},
+		buckets:  map[bucket][]int{},
 		regs:     map[ck]registration{},
 		volatile: map[ck]struct{}{},
 	}
@@ -80,39 +139,76 @@ func (g *Graph) Set(fk Key, areas []Area, volatile bool) {
 		if a.single() {
 			k := ck{int32(a.Sheet), int32(a.R0), int32(a.C0)}
 			deps := g.singles[k]
-			if !containsCK(deps, f) {
-				g.singles[k] = append(deps, f)
+			n := len(deps.list)
+			if deps.add(f); len(deps.list) > n {
+				g.singles[k] = deps
+				reg.singles = append(reg.singles, k)
 			}
-			reg.singles = append(reg.singles, k)
 			continue
 		}
-		id := g.nextID
-		g.nextID++
-		rd := &rangeDep{area: a, dep: fk}
-		br0, br1 := a.R0/model.BlockRows, a.R1/model.BlockRows
-		bc0, bc1 := a.C0/model.BlockCols, a.C1/model.BlockCols
-		if (br1-br0+1)*(bc1-bc0+1) > maxBuckets {
-			g.large[id] = struct{}{}
-		} else {
-			for br := br0; br <= br1; br++ {
-				for bc := bc0; bc <= bc1; bc++ {
-					b := bucket{a.Sheet, br, bc}
-					set := g.buckets[b]
-					if set == nil {
-						set = map[int]struct{}{}
-						g.buckets[b] = set
-					}
-					set[id] = struct{}{}
-					rd.buckets = append(rd.buckets, b)
-				}
-			}
+		id, ok := g.areas[a]
+		if !ok {
+			id = g.addRange(a)
 		}
-		g.ranges[id] = rd
-		reg.ranges = append(reg.ranges, id)
+		rd := g.ranges[id]
+		n := len(rd.deps.list)
+		if rd.deps.add(f); len(rd.deps.list) > n {
+			reg.ranges = append(reg.ranges, id)
+		}
 	}
 	g.regs[f] = reg
 	if volatile {
 		g.volatile[f] = struct{}{}
+	}
+}
+
+func (g *Graph) addRange(a Area) int {
+	g.nextID++ // IDs start at 1: Node.Range 0 means a cell
+	id := g.nextID
+	rd := &rangeDep{area: a}
+	g.ranges[id], g.areas[a] = rd, id
+	br0, br1 := a.R0/model.BlockRows, a.R1/model.BlockRows
+	bc0, bc1 := a.C0/model.BlockCols, a.C1/model.BlockCols
+	if (br1-br0+1)*(bc1-bc0+1) > maxBuckets {
+		rd.large = len(g.large)
+		g.large = append(g.large, id)
+		return id
+	}
+	for br := br0; br <= br1; br++ {
+		for bc := bc0; bc <= bc1; bc++ {
+			b := bucket{a.Sheet, br, bc}
+			g.buckets[b] = append(g.buckets[b], id)
+			rd.buckets = append(rd.buckets, b)
+		}
+	}
+	return id
+}
+
+func (g *Graph) removeRange(id int) {
+	rd := g.ranges[id]
+	delete(g.ranges, id)
+	delete(g.areas, rd.area)
+	if rd.buckets == nil {
+		last := len(g.large) - 1
+		moved := g.large[last]
+		g.large[rd.large] = moved
+		g.large = g.large[:last]
+		if moved != id {
+			g.ranges[moved].large = rd.large
+		}
+		return
+	}
+	for _, b := range rd.buckets {
+		ids := g.buckets[b]
+		if i := slices.Index(ids, id); i >= 0 {
+			ids[i] = ids[len(ids)-1]
+			ids = ids[:len(ids)-1]
+		}
+		if len(ids) == 0 {
+			delete(g.buckets, b)
+		} else {
+			g.buckets[b] = ids
+		}
 	}
 }
 
@@ -125,13 +221,8 @@ func (g *Graph) Remove(fk Key) {
 	}
 	for _, k := range reg.singles {
 		deps := g.singles[k]
-		for i, d := range deps {
-			if d == f {
-				deps = append(deps[:i:i], deps[i+1:]...)
-				break
-			}
-		}
-		if len(deps) == 0 {
+		deps.remove(f)
+		if len(deps.list) == 0 {
 			delete(g.singles, k)
 		} else {
 			g.singles[k] = deps
@@ -139,16 +230,9 @@ func (g *Graph) Remove(fk Key) {
 	}
 	for _, id := range reg.ranges {
 		rd := g.ranges[id]
-		for _, b := range rd.buckets {
-			if set := g.buckets[b]; set != nil {
-				delete(set, id)
-				if len(set) == 0 {
-					delete(g.buckets, b)
-				}
-			}
+		if rd.deps.remove(f); len(rd.deps.list) == 0 {
+			g.removeRange(id)
 		}
-		delete(g.large, id)
-		delete(g.ranges, id)
 	}
 	delete(g.regs, f)
 	delete(g.volatile, f)
@@ -156,34 +240,68 @@ func (g *Graph) Remove(fk Key) {
 
 func (g *Graph) Has(f Key) bool { _, ok := g.regs[compact(f)]; return ok }
 
-func containsCK(list []ck, k ck) bool {
-	for _, x := range list {
-		if x == k {
-			return true
-		}
-	}
-	return false
-}
-
 // Len is the number of registered formulas.
 func (g *Graph) Len() int { return len(g.regs) }
+
+// Node is a cell, or a referenced range when Range is not 0. A cell
+// leads to the formulas referencing it directly and to the ranges
+// containing it; a range leads to the formulas referencing it.
+type Node struct {
+	Key   Key
+	Range int
+}
+
+// Iter steps through the successors of a node without copying them. The
+// graph must not change meanwhile.
+type Iter struct {
+	g      *Graph
+	cell   Key
+	deps   []ck
+	ranges [2][]int
+}
+
+func (g *Graph) Successors(n Node) Iter {
+	if n.Range != 0 {
+		return Iter{deps: g.ranges[n.Range].deps.list}
+	}
+	c := n.Key
+	b := bucket{c.Sheet, c.Row / model.BlockRows, c.Col / model.BlockCols}
+	return Iter{g: g, cell: c, deps: g.singles[compact(c)].list, ranges: [2][]int{g.buckets[b], g.large}}
+}
+
+func (it *Iter) Next() (Node, bool) {
+	if len(it.deps) > 0 {
+		f := it.deps[0]
+		it.deps = it.deps[1:]
+		return Node{Key: f.key()}, true
+	}
+	for i := range it.ranges {
+		for len(it.ranges[i]) > 0 {
+			id := it.ranges[i][0]
+			it.ranges[i] = it.ranges[i][1:]
+			if it.g.ranges[id].area.contains(it.cell) {
+				return Node{Range: id}, true
+			}
+		}
+	}
+	return Node{}, false
+}
 
 // Dependents calls fn for every formula that references cell c. A
 // formula referencing c through several areas may be reported more
 // than once.
 func (g *Graph) Dependents(c Key, fn func(Key)) {
-	for _, f := range g.singles[compact(c)] {
-		fn(f.key())
-	}
-	b := bucket{c.Sheet, c.Row / model.BlockRows, c.Col / model.BlockCols}
-	for id := range g.buckets[b] {
-		if rd := g.ranges[id]; rd.area.contains(c) {
-			fn(rd.dep)
+	for it := g.Successors(Node{Key: c}); ; {
+		n, ok := it.Next()
+		if !ok {
+			return
 		}
-	}
-	for id := range g.large {
-		if rd := g.ranges[id]; rd.area.contains(c) {
-			fn(rd.dep)
+		if n.Range == 0 {
+			fn(n.Key)
+			continue
+		}
+		for _, f := range g.ranges[n.Range].deps.list {
+			fn(f.key())
 		}
 	}
 }

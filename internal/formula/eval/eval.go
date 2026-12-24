@@ -25,6 +25,9 @@ type Reader interface {
 	Table(ref ast.TableRef, sheet, row, col int) (Ref, string)
 }
 
+// maxNameEvals bounds the defined names one formula evaluates.
+const maxNameEvals = 100_000
+
 // Evaluator evaluates one formula at a fixed position.
 type Evaluator struct {
 	Check           func() error
@@ -36,6 +39,8 @@ type Evaluator struct {
 	// Depth of nested defined names, to stop names defined in terms of
 	// each other.
 	nameDepth int
+	// Names evaluated so far. 深度有限仍可能逐層倍增，因此另外限制總次數。
+	nameCount int
 
 	// >0 while evaluating arguments of array functions (SUMPRODUCT):
 	// multi-cell references then become arrays instead of being
@@ -78,9 +83,10 @@ func (e *Evaluator) eval(n ast.Node) Value {
 		return e.eval(x.X)
 	case ast.Name:
 		node, ok := e.R.Name(x.Name, e.Sheet)
-		if !ok || e.nameDepth > 16 {
+		if !ok || e.nameDepth > 16 || e.nameCount >= maxNameEvals {
 			return Err(model.ErrName)
 		}
+		e.nameCount++
 		e.nameDepth++
 		defer func() { e.nameDepth-- }()
 		return e.eval(node)

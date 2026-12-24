@@ -307,7 +307,7 @@ func init() {
 			return err
 		}
 		n, radix = math.Floor(n), math.Floor(radix)
-		if n < 0 || n >= 1<<53 || radix < 2 || radix > 36 || width < 0 {
+		if n < 0 || n >= 1<<53 || radix < 2 || radix > 36 || width < 0 || width > 255 { // 255 是 Excel 的上限
 			return errNum
 		}
 		return eval.Text(pad(strings.ToUpper(strconv.FormatInt(int64(n), int(radix))), width))
