@@ -38,7 +38,7 @@ var appIcon []byte
 
 // 建置時由 scripts/package.sh 透過 -ldflags "-X main.version=…" 設定。
 var (
-	version = "1.3.7"
+	version = "1.3.8"
 	// updateRepo 指定檢查 Releases 更新時使用的 GitHub repository。
 	updateRepo = "andrewlu0210/ww-excel"
 )
